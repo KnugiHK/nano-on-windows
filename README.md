@@ -1,4 +1,4 @@
-# Windows Binaries of GNU nano 9.3
+# Windows Binaries of GNU nano 9.4
 
 GNU nano is a small, friendly text editor for use in a terminal.
 
