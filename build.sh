@@ -81,7 +81,7 @@ if [ "$NO_VERSION_SUFFIX" -eq 1 ]; then
 elif [ -n "$COMMIT_TAG" ]; then
     BUILD_VERSION="$COMMIT_TAG"
 elif [ -n "$COMMIT_HASH" ]; then
-    BUILD_VERSION="${NANO_VER}-${COMMIT_HASH}"
+    BUILD_VERSION="${NANO_VER}+win (${COMMIT_HASH})"
 else
     BUILD_VERSION="$NANO_VER"
 fi
