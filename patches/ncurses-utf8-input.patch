@@ -316,3 +316,109 @@
      T(("legacy-coding %d", sp->_legacy_coding));
  
      sp->_nc_sp_idcok = TRUE;
+--- a/ncurses/base/lib_addch.c
++++ b/ncurses/base/lib_addch.c
+@@ -233,6 +233,21 @@
+ 	attr_t attrs = AttrOf(CHDEREF(ch));
+ 	if_EXT_COLORS(int pair = GetPair(CHDEREF(ch)));
+ 	SetChar(CHDEREF(ch), result, attrs);
++#if defined(_NC_WINDOWS_NATIVE)
++	/* Preserve non-BMP UTF-8 as a UTF-16 surrogate pair in chars[0..1]. */
++	if (len == 4 && (((unsigned char) buffer[0]) & 0xF8) == 0xF0) {
++	    unsigned long cp = (((unsigned long) ((unsigned char) buffer[0] & 0x07)) << 18)
++			     | (((unsigned long) ((unsigned char) buffer[1] & 0x3F)) << 12)
++			     | (((unsigned long) ((unsigned char) buffer[2] & 0x3F)) << 6)
++			     | ((unsigned long) ((unsigned char) buffer[3] & 0x3F));
++	    if (cp >= 0x10000 && cp <= 0x10FFFF) {
++		cp -= 0x10000;
++		CHDEREF(ch).chars[0] = (wchar_t) (0xD800 + (cp >> 10));
++		CHDEREF(ch).chars[1] = (wchar_t) (0xDC00 + (cp & 0x3FF));
++		CHDEREF(ch).chars[2] = L'\0';
++	    }
++	}
++#endif
+ 	if_EXT_COLORS(SetPair(CHDEREF(ch), pair));
+ 	WINDOW_EXT(win, addch_used) = 0;
+     } else if (len == -1) {
+--- a/ncurses/win32con/win32_driver.c
++++ b/ncurses/win32con/win32_driver.c
+@@ -155,6 +155,13 @@
+  * TODO: _nc_wacs should be part of sp.
+  */
+ static BOOL
++is_surrogate_pair(cchar_t ch)
++{
++    return (ch.chars[0] >= 0xD800 && ch.chars[0] < 0xDC00 &&
++	    ch.chars[1] >= 0xDC00 && ch.chars[1] < 0xE000);
++}
++
++static BOOL
+ con_write16(TERMINAL_CONTROL_BLOCK * TCB,
+ 	    int y, int x, cchar_t *str, int limit)
+ {
+@@ -165,10 +172,65 @@
+     int i;
+     cchar_t ch;
+     SCREEN *sp;
++    BOOL ok = TRUE;
++    BOOL has_surrogate = FALSE;
+ 
+     AssertTCB();
+     SetSP();
+ 
++    for (i = 0; i < limit; i++) {
++	if (is_surrogate_pair(str[i])) {
++	    has_surrogate = TRUE;
++	    break;
++	}
++    }
++
++    if (has_surrogate) {
++	COORD pos;
++	DWORD written;
++	MakeArray(wbuf, wchar_t, limit * CCHARW_MAX);
++	int wlen = 0;
++	WORD cur_attr = 0;
++	BOOL have_attr = FALSE;
++
++	pos.X = (SHORT) x;
++	pos.Y = (SHORT) (y + AdjustY());
++	SetConsoleCursorPosition(WINCONSOLE.hdl, pos);
++
++	for (i = 0; i < limit; i++) {
++	    WORD attr;
++	    int j;
++	    ch = str[i];
++	    if (isWidecExt(ch))
++		continue;
++	    attr = MapAttr(WINCONSOLE.SBI.wAttributes, AttrOf(ch));
++	    if (have_attr && attr != cur_attr && wlen > 0) {
++		SetConsoleTextAttribute(WINCONSOLE.hdl, cur_attr);
++		ok = WriteConsoleW(WINCONSOLE.hdl, wbuf, (DWORD) wlen,
++				   &written, NULL) && ok;
++		wlen = 0;
++	    }
++	    cur_attr = attr;
++	    have_attr = TRUE;
++	    if (AttrOf(ch) & A_ALTCHARSET) {
++		int which = CharOf(ch);
++		wbuf[wlen++] = (_nc_wacs && which > 0 && which < ACS_LEN
++				&& CharOf(_nc_wacs[which]) != 0)
++		    ? CharOf(_nc_wacs[which]) : L' ';
++	    } else {
++		for (j = 0; j < CCHARW_MAX && ch.chars[j] != L'\0'; j++)
++		    wbuf[wlen++] = ch.chars[j];
++	    }
++	}
++	if (have_attr && wlen > 0) {
++	    SetConsoleTextAttribute(WINCONSOLE.hdl, cur_attr);
++	    ok = WriteConsoleW(WINCONSOLE.hdl, wbuf, (DWORD) wlen,
++			       &written, NULL) && ok;
++	}
++	SetConsoleTextAttribute(WINCONSOLE.hdl, WINCONSOLE.SBI.wAttributes);
++	return ok;
++    }
++
+     for (i = actual = 0; i < limit; i++) {
+ 	ch = str[i];
+ 	if (isWidecExt(ch))

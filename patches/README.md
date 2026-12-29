@@ -245,15 +245,13 @@ The functions are wired in via the existing mingw remap block in
 in `lib_addch.c`, and `lib_slkset.c`) goes through UTF-8 decoding
 regardless of the CRT locale.
 
-### 4. `charable.c` — `_nc_is_charable()`: don't split multibyte characters
+### 4. `curses.priv.h` — ASCII-only `wctob()` macro
 
-`waddch()` consults `_nc_is_charable()` to decide whether a byte can be
-displayed as a cell in its own right. It used the CRT's `wctob()`,
-which — under an ANSI code page — wrongly reports the bytes of a UTF-8
-sequence (0x80–0xFF) as printable single-byte characters, so
-multibyte characters were never even handed to the decoder. On Windows
-only ASCII is now considered single-byte, which is also what a UTF-8
-POSIX locale would report through `wctob()`.
+`waddch()` consults `_nc_is_charable()`, which calls `wctob()`. Under an
+ANSI code page, the CRT's `wctob()` wrongly reports bytes `0x80–0xFF` as
+printable single-byte characters, so multibyte sequences were never
+handed to the decoder. Remapping `wctob(c)` to an ASCII-only macro in
+`curses.priv.h` fixes `_nc_is_charable()` without patching `charable.c`.
 
 ### 5. `lib_set_term.c` — never treat Windows as a legacy-encoding locale
 
@@ -269,10 +267,23 @@ into `M-x` sequences. Since the console driver now always delivers
 UTF-8, the screen is always Unicode: `_legacy_coding` is simply set to
 0 on Windows.
 
-Display caveat: non-BMP characters (emoji) cannot be stored in a
-console text-buffer cell (one UTF-16 unit per cell), so they are shown
-as the replacement character; multi-byte BMP characters such as CJK
-text and accented letters display correctly.
+### 6. `lib_addch.c` — preserve non-BMP characters as UTF-16 surrogate pairs
+
+Because `wchar_t` is 16-bit on Windows, `_nc_mbrtowc()` alone can only
+return a single `wchar_t` (falling back to `U+FFFD` for `> U+FFFF`). In
+`_nc_build_wch()`, when a valid 4-byte UTF-8 sequence (`>= U+10000`) is
+decoded, the patch now stores its UTF-16 surrogate pair in
+`cchar_t.chars[0..1]` (with `chars[2] = L'\0'`).
+
+### 7. `win32_driver.c` — render surrogate pairs via `WriteConsoleW`
+
+`WriteConsoleOutputW` accepts only one UTF-16 code unit per
+`CHAR_INFO` cell and cannot display surrogate pairs. In `con_write16()`,
+rows without surrogate pairs stay on the fast `WriteConsoleOutputW`
+path; when a row contains a surrogate pair, non-surrogate runs still use
+`WriteConsoleOutputW` and each surrogate-pair cell is emitted at its
+screen coordinates via `SetConsoleCursorPosition`,
+`SetConsoleTextAttribute`, and `WriteConsoleW(hdl, chars, 2, ...)`.
 
 ---
 
