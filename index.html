@@ -79,6 +79,7 @@
 <li><strong>Cross-compiled builds</strong>: GitHub Actions builds the Windows binaries on Ubuntu using mingw-w64 for x86 and x64, and llvm-mingw for ARM64.</li>
 <li><strong>Statically linked ncurses</strong>: The required ncurses library is statically linked. The binaries rely on standard Windows system DLLs, not third-party DLLs.</li>
 <li><strong>Native terminal support</strong>: ncurses is built with its Win32 console driver and bundled terminal descriptions, supporting Windows Terminal, ConPTY, SSH, and the classic console.</li>
+<li><strong>Unicode input and display</strong>: UTF-8 paste and keyboard input (accented letters, CJK, emoji) and correct UTF-8 display of BMP text; files are written as UTF-8.</li>
 <li><strong>Mouse wheel scrolling</strong>: Includes patched ncurses with Win32 mouse event handling enabled by default for seamless scrolling in Windows Terminal and standard consoles.</li>
 <li><strong>Windows configuration paths</strong>: Nano searches standard Windows locations for its configuration and syntax files, including <code>%APPDATA%</code>, <code>%LOCALAPPDATA%</code>, <code>%USERPROFILE%</code>, and <code>C:/ProgramData/nano</code>.</li>
 <li><strong>Documented patches</strong>: Every change made to the bundled ncurses and nano sources, and the Windows-specific reason for it, is described in <a href="https://github.com/KnugiHK/nano-on-windows/tree/master/patches"><code>patches/README.md</code></a>.</li>
@@ -156,7 +157,7 @@ cd nano-for-windows
         <footer>
             <p>Project maintained by <a href="https://knugi.com/">KnugiHK</a></p>
             <p>Licensed under <a href="https://github.com/KnugiHK/nano-on-windows/blob/main/LICENSE">GPLv3+</a></p>
-            <p><small>Last updated: December 25, 2026</small></p>
+            <p><small>Last updated: December 29, 2026</small></p>
         </footer>
     </div>
     <div id="downloadModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
