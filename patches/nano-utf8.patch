@@ -1,0 +1,43 @@
+--- a/src/nano.c
++++ b/src/nano.c
+@@ -1223,6 +1223,14 @@
+ 	nonl();
+ 	noecho();
+ 
++#ifdef _WIN32
++	/* ncurses cannot detect an 8-bit-clean input channel on Windows
++	 * (there are no termios flags to look at), and would otherwise
++	 * strip the high bit from every byte, destroying UTF-8 input.
++	 * Tell it to pass all eight bits through. */
++	meta(stdscr, TRUE);
++#endif
++
+ 	disable_extended_io();
+ 
+ 	if (ISSET(PRESERVE))
+@@ -1850,10 +1858,25 @@
+ #endif
+ 
+ #ifdef ENABLE_UTF8
++#ifdef _WIN32
++	/* The CRT locale resolves to an ANSI code page, not UTF-8, and the
++	 * console driver delivers UTF-16 input which ncurses converts to
++	 * UTF-8 bytes, so always use the multibyte functions for text
++	 * processing.  Try to put the CRT into UTF-8 mode as well; but
++	 * some runtimes accept ".65001" only for some categories and leave
++	 * LC_CTYPE as "C" (Wine does this) -- in that case set LC_CTYPE
++	 * from the environment so it is not left in the bare "C" locale. */
++	setlocale(LC_ALL, ".65001");
++	const char *ctype = setlocale(LC_CTYPE, NULL);
++	if (ctype != NULL && strcmp(ctype, "C") == 0)
++		setlocale(LC_CTYPE, "");
++	using_utf8 = TRUE;
++#else
+ 	/* If setting the locale is successful and it uses UTF-8, we will
+ 	 * need to use the multibyte functions for text processing. */
+ 	if (setlocale(LC_ALL, "") && strcmp(nl_langinfo(CODESET), "UTF-8") == 0)
+ 		using_utf8 = TRUE;
++#endif
+ #else
+ 	setlocale(LC_ALL, "");
+ #endif

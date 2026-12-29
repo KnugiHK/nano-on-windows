@@ -7,6 +7,8 @@
 # Options:
 #   --no-version-suffix    Report plain upstream version (e.g. "9.3") in
 #                          `nano --version` instead of the tag/commit suffix
+#   --no-utf8-fix          Skip applying the UTF-8 patches
+#                          (ncurses-utf8-input.patch and nano-utf8.patch)
 # =============================================================================
 set -e
 
@@ -39,6 +41,7 @@ trap 'abort $LINENO "Unexpected error during build execution"' ERR
 # -----------------------------------------------------------------------------
 TARGET=""
 NO_VERSION_SUFFIX=0
+NO_UTF8_FIX=0
 
 for arg in "$@"; do
     case "$arg" in
@@ -50,6 +53,7 @@ for arg in "$@"; do
             TARGET="$arg"
             ;;
         --no-version-suffix) NO_VERSION_SUFFIX=1 ;;
+        --no-utf8-fix) NO_UTF8_FIX=1 ;;
         *)
             echo "Unknown argument: $arg" >&2
             exit 1
@@ -236,6 +240,15 @@ build_arch() {
             patch -p1 < "${PATCH_DIR}/ncurses-mouse.patch"
         fi
 
+        # Deliver UTF-8 (not raw UTF-16) on the console input path, and
+        # decode UTF-8 display text independently of the CRT locale
+        if [ "$NO_UTF8_FIX" -eq 0 ] && [ -f "${PATCH_DIR}/ncurses-utf8-input.patch" ]; then
+            log "Applying patches/ncurses-utf8-input.patch..."
+            patch -p1 < "${PATCH_DIR}/ncurses-utf8-input.patch"
+        elif [ "$NO_UTF8_FIX" -eq 1 ]; then
+            log "Skipping patches/ncurses-utf8-input.patch (--no-utf8-fix)."
+        fi
+
         # Configure ncursesw with:
         # - native Win32 console driver (--enable-term-driver)
         # - compiled-in terminfo fallbacks (--with-fallbacks) via host tic/infocmp
@@ -293,6 +306,15 @@ build_arch() {
     if [ -f "${PATCH_DIR}/nano-windows.patch" ]; then
         log "Applying patches/nano-windows.patch..."
         patch -p1 < "${PATCH_DIR}/nano-windows.patch"
+    fi
+
+    # Force UTF-8 mode on Windows (the CRT locale is an ANSI code page)
+    # and enable 8-bit-clean input so UTF-8 bytes are not stripped
+    if [ "$NO_UTF8_FIX" -eq 0 ] && [ -f "${PATCH_DIR}/nano-utf8.patch" ]; then
+        log "Applying patches/nano-utf8.patch..."
+        patch -p1 < "${PATCH_DIR}/nano-utf8.patch"
+    elif [ "$NO_UTF8_FIX" -eq 1 ]; then
+        log "Skipping patches/nano-utf8.patch (--no-utf8-fix)."
     fi
 
     if [ "$BUILD_VERSION" != "$NANO_VER" ]; then

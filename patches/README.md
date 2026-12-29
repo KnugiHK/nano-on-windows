@@ -11,7 +11,9 @@ Sources involved:
 | Patch | Applies to |
 | --- | --- |
 | `ncurses-mouse.patch` | ncurses 6.6 — mouse support for the native Win32 console driver |
-| `nano-windows.patch` | nano 9.3 — Windows portability + mouse behavior |
+| `ncurses-utf8-input.patch` | ncurses 6.6 — UTF-8 input and display for the native Win32 console driver |
+| `nano-windows.patch` | nano 9.4 — Windows portability + mouse behavior |
+| `nano-utf8.patch` | nano 9.4 — UTF-8 mode on Windows |
 
 (`build.sh` also optionally applies an `ncurses-mingw.patch` if one is
 present; none is shipped at the moment.)
@@ -166,6 +168,114 @@ Two adjustments:
 
 ---
 
+## `ncurses-utf8-input.patch`
+
+The Win32 console driver and curses' wide-character display path both
+assume the "ANSI" world of the CRT locale on Windows. A curses
+application such as nano, however, is written against POSIX terminals,
+where `wgetch()` returns the bytes of a UTF-8 byte stream and
+`waddnstr()` receives UTF-8 bytes to decode. Three gaps break Unicode
+on Windows; this patch closes all of them.
+
+### 1. `lib_win32con.c` — `_nc_console_read()`: deliver UTF-8, not UTF-16
+
+Upstream, the driver reads `KEY_EVENT` records via `ReadConsoleInputW`
+and returns the raw `UnicodeChar` — a single UTF-16 code unit — as a
+keystroke. For ASCII that happens to work, but:
+
+- every non-Latin-1 character (e.g. `中`, `Ж`) arrives as a value
+  greater than 0xFF, which a byte-oriented application treats as a
+  special/unknown key and discards;
+- pasted emoji (non-BMP, e.g. 😀 = U+1F600) arrive as *two* key-down
+  records holding a UTF-16 surrogate pair (`D83D DE00`), both
+  meaningless as keystrokes;
+- on some hosts a pasted character is reported with a *key-up* record
+  following a key-down whose `UnicodeChar` is zero.
+
+The patch encodes every received character to UTF-8 and hands out its
+bytes one per read, exactly like a POSIX terminal would. Surrogate
+pairs are combined into a single code point before encoding (lone
+surrogates become U+FFFD), and a `keyup_payload_expected` flag lets a
+payload-carrying key-up be accepted after a character-less key-down,
+while ordinary key-ups (which merely repeat the key-down's character)
+stay ignored so characters are not duplicated.
+
+### 2. `lib_win32con.c` — `_nc_console_twait()`: coordinate with the queue and peek in UTF-16
+
+Three adjustments for the new conversion state:
+
+- Use `peek_keycode` (`PeekConsoleInputW` when `USE_WIDEC_SUPPORT` is
+  enabled, defined in `curses.priv.h` alongside `read_keycode`) instead
+  of `PeekConsoleInput` (`PeekConsoleInputA`). Without `UNICODE`
+  defined, `PeekConsoleInputA` populated `uChar.AsciiChar` (0 for
+  non-ANSI Unicode input), causing `_nc_console_twait()` to see
+  `ch == 0` when reading `KeyEvent.uChar.UnicodeChar` and drop key-down
+  events with unmapped virtual keys.
+- When UTF-8 bytes of an already decoded character are still pending,
+  the wait returns `TW_INPUT` immediately instead of waiting for more
+  console records (otherwise the remaining bytes of a character would
+  be delayed until the next real keystroke).
+- A key-up record that carries a payload expected after a
+  character-less key-down (or while a high surrogate is pending) is left
+  in the queue (reported as `TW_INPUT`) instead of being consumed and
+  dropped; the blocking wait also sets the expectation flag when it
+  consumes such a key-down itself, and clears it when consuming a
+  key-up with `ch == 0`.
+
+### 3. `widechars.c` — `_nc_mbrtowc()` and `_nc_wctob()`: UTF-8 without a UTF-8 locale
+
+ncurses' mingw support already replaces `mbtowc`, `mblen` and `wctomb`
+with CP_UTF8-based versions (`widechar/widechars.c`), but `mbrtowc` —
+which the display path (`_nc_build_wch()`) uses to decode the bytes of
+`waddnstr()` — was left to the CRT, and the CRT follows the ANSI code
+page of the locale. Under e.g. CP1252 every byte of a UTF-8 sequence
+would be decoded as a single Latin-1 character and displayed
+separately (garbled text).
+
+`_nc_mbrtowc()` decodes UTF-8 directly, strictly validating sequences
+(overlong forms, surrogates and out-of-range values are errors) and
+distinguishing incomplete sequences (-2) from invalid ones (-1), as
+`mbrtowc()` must. Because `wchar_t` is 16-bit on Windows and the
+console text buffer cannot display non-BMP characters anyway, non-BMP
+code points are reported as U+FFFD with their full byte length.
+`_nc_wctob()` reports that only ASCII is single-byte.
+
+The functions are wired in via the existing mingw remap block in
+`curses.priv.h`, so every curses-internal use (multibyte accumulation
+in `lib_addch.c`, and `lib_slkset.c`) goes through UTF-8 decoding
+regardless of the CRT locale.
+
+### 4. `charable.c` — `_nc_is_charable()`: don't split multibyte characters
+
+`waddch()` consults `_nc_is_charable()` to decide whether a byte can be
+displayed as a cell in its own right. It used the CRT's `wctob()`,
+which — under an ANSI code page — wrongly reports the bytes of a UTF-8
+sequence (0x80–0xFF) as printable single-byte characters, so
+multibyte characters were never even handed to the decoder. On Windows
+only ASCII is now considered single-byte, which is also what a UTF-8
+POSIX locale would report through `wctob()`.
+
+### 5. `lib_set_term.c` — never treat Windows as a legacy-encoding locale
+
+At screen setup, ncurses decides how to interpret the bytes passed to
+`waddnstr()`: with `sp->_legacy_coding` set (the locale is "C", "POSIX"
+or unset), every byte outside ASCII is expanded with `unctrl()`
+(`M-C`, `M-)`), and the multibyte decoder is never consulted. The
+CRT's locale on Windows is an ANSI code page and there is no POSIX
+locale name to check, but Wine's `setlocale(LC_ALL, ".65001")` can
+"partially" succeed while leaving `LC_CTYPE` as bare "C", which made
+ncurses treat the screen as legacy-coded and expand all UTF-8 input
+into `M-x` sequences. Since the console driver now always delivers
+UTF-8, the screen is always Unicode: `_legacy_coding` is simply set to
+0 on Windows.
+
+Display caveat: non-BMP characters (emoji) cannot be stored in a
+console text-buffer cell (one UTF-16 unit per cell), so they are shown
+as the replacement character; multi-byte BMP characters such as CJK
+text and accented letters display correctly.
+
+---
+
 ## `nano-windows.patch`
 
 General Windows portability fixes plus the mouse-behavior adaptation.
@@ -229,11 +339,47 @@ builds keep the upstream binding unchanged.
 
 ---
 
+## `nano-utf8.patch`
+
+Two one-place changes so that nano actually runs in UTF-8 mode on
+Windows, which the ncurses UTF-8 input patch (`ncurses-utf8-input.patch`)
+depends on.
+
+### 1. `nano.c` — force UTF-8 mode
+
+`using_utf8` is set only when `nl_langinfo(CODESET)` reports "UTF-8".
+On Windows the CRT locale resolves to an ANSI code page (CP1252 etc.),
+so all of nano's UTF-8-aware paths (its own hand-rolled multibyte
+decoder, character width logic, display) stayed off and pasted UTF-8
+bytes were shown and handled byte-by-byte. Under `_WIN32` the build
+first tries to put the CRT into UTF-8 mode (`.65001`) and then always
+sets `using_utf8`.
+
+Some runtimes (Wine) accept `.65001` only for the collation/numeric
+categories and leave `LC_CTYPE` as the bare "C" locale. Because both
+nano itself and ncurses use the LC_CTYPE state to decide how to treat
+bytes, that leftover would re-enable legacy (byte-by-byte) handling,
+so `LC_CTYPE` is moved out of "C" with `setlocale(LC_CTYPE, "")`
+whenever `.65001` did not take effect for it. On systems where
+`.65001` applies to `LC_CTYPE` (UCRT-based runtimes), it is kept.
+
+### 2. `nano.c` — 8-bit-clean input (`meta()`)
+
+ncurses decides whether `wgetch()` may return bytes with the high bit
+set by looking at the termios flags of the terminal (`CS8`). Windows
+has no termios, so ncurses defaults to stripping the eighth bit from
+every byte — which destroys UTF-8 input (0xC3 becomes 'C'). Under
+`_WIN32`, `terminal_init()` now calls `meta(stdscr, TRUE)` to tell
+ncurses to pass all eight bits through. POSIX builds are unchanged:
+there ncurses already detects CS8 from the termios settings.
+
+---
+
 ## Verifying the patches
 
 ```
-tar -xzf ncurses-6.6.tar.gz && cd ncurses-6.6 && patch -p1 --dry-run < ../../patches/ncurses-mouse.patch
-tar -xJf nano-9.3.tar.xz  && cd nano-9.3  && patch -p1 --dry-run < ../../patches/nano-windows.patch
+tar -xzf ncurses-6.6.tar.gz && cd ncurses-6.6 && patch -p1 < ../../patches/ncurses-mouse.patch && patch -p1 --dry-run < ../../patches/ncurses-utf8-input.patch
+cd .. && tar -xJf nano-9.4.tar.xz && cd nano-9.4 && patch -p1 < ../../patches/nano-windows.patch && patch -p1 --dry-run < ../../patches/nano-utf8.patch
 ```
 
 Both must apply cleanly (and do; `build.sh` applies them for real before
