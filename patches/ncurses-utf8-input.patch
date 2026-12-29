@@ -342,38 +342,25 @@
      } else if (len == -1) {
 --- a/ncurses/win32con/win32_driver.c
 +++ b/ncurses/win32con/win32_driver.c
-@@ -155,6 +155,13 @@
-  * TODO: _nc_wacs should be part of sp.
-  */
- static BOOL
-+is_surrogate_pair(cchar_t ch)
-+{
-+    return (ch.chars[0] >= 0xD800 && ch.chars[0] < 0xDC00 &&
-+	    ch.chars[1] >= 0xDC00 && ch.chars[1] < 0xE000);
-+}
-+
-+static BOOL
- con_write16(TERMINAL_CONTROL_BLOCK * TCB,
- 	    int y, int x, cchar_t *str, int limit)
- {
-@@ -165,10 +172,65 @@
+@@ -165,10 +165,66 @@
      int i;
      cchar_t ch;
      SCREEN *sp;
 +    BOOL ok = TRUE;
-+    BOOL has_surrogate = FALSE;
++    BOOL has_complex = FALSE;
  
      AssertTCB();
      SetSP();
  
++    /* Surrogate pairs, VS16, ZWJ, and combining marks need WriteConsoleW. */
 +    for (i = 0; i < limit; i++) {
-+	if (is_surrogate_pair(str[i])) {
-+	    has_surrogate = TRUE;
++	if (!isWidecExt(str[i]) && str[i].chars[1] != L'\0') {
++	    has_complex = TRUE;
 +	    break;
 +	}
 +    }
 +
-+    if (has_surrogate) {
++    if (has_complex) {
 +	COORD pos;
 +	DWORD written;
 +	MakeArray(wbuf, wchar_t, limit * CCHARW_MAX);
